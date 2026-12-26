@@ -1,0 +1,192 @@
+name: Build Nod images
+
+# Baut die Nod-Images (n8n-io/nod) aus dem letzten Upstream-Commit, den n8n's eigener
+# "Self-host bundle"-Workflow erfolgreich gebaut hat, schiebt sie nach GHCR und
+# aktualisiert portainer/compose.yaml. Portainer zieht die neue Compose-Datei aus Git.
+
+on:
+  schedule:
+    - cron: '30 7 * * 0' # Sonntag 07:30 UTC, nach n8n's wöchentlichem Self-host-bundle-Lauf
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'n8n-io/nod Commit oder Branch (leer = letzter erfolgreicher Self-host-bundle-Lauf)'
+        required: false
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'runtime/**'
+      - 'scripts/generate-compose.sh'
+
+concurrency:
+  group: build-nod-images
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: n8n-io/nod
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      registry: ${{ steps.resolve.outputs.registry }}
+      runtime_base: ${{ steps.compose.outputs.runtime_base }}
+    steps:
+      - name: Upstream-Commit bestimmen
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.upstream_ref }}
+        run: |
+          if [ -n "$REF" ]; then
+            sha=$(gh api "repos/$UPSTREAM_REPO/commits/$REF" --jq .sha)
+          else
+            sha=$(gh api "repos/$UPSTREAM_REPO/actions/workflows/self-host-bundle.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha')
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Kein gültiger Upstream-Commit gefunden ($sha)"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=${sha:0:12}-r${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          path: self
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ steps.resolve.outputs.sha }}
+          path: nod
+          persist-credentials: false
+
+      - name: Portainer-Compose erzeugen und prüfen
+        id: compose
+        env:
+          REGISTRY: ${{ steps.resolve.outputs.registry }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          bash self/scripts/generate-compose.sh nod/deployment/self-host "$REGISTRY" "$TAG" "$SHA" > compose.yaml
+          echo "runtime_base=$(yq '.services.runtime.image' < nod/deployment/self-host/compose.yaml)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compose
+          path: compose.yaml
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - image: nod-server
+            context: nod
+            dockerfile: nod/deployment/self-host/Dockerfile
+          - image: nod-browser
+            context: nod
+            dockerfile: nod/Dockerfile.browser
+          - image: nod-workspace
+            context: nod
+            dockerfile: nod/Dockerfile.workspace
+          - image: nod-runtime
+            context: nod/deployment/self-host
+            dockerfile: self/runtime/Dockerfile
+    steps:
+      - name: Speicherplatz freigeben
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v7
+        with:
+          path: self
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.prepare.outputs.sha }}
+          path: nod
+          persist-credentials: false
+
+      - name: Wöchentlicher Refresh-Wert (frische Systempakete, z. B. Chromium)
+        id: refresh
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ${{ needs.prepare.outputs.registry }}/${{ matrix.image }}:${{ needs.prepare.outputs.tag }}
+            ${{ needs.prepare.outputs.registry }}/${{ matrix.image }}:latest
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Nod (${{ env.UPSTREAM_REPO }}) self-host image, built from upstream ${{ needs.prepare.outputs.sha }}
+          build-args: |
+            NOD_RUNTIME_REFRESH=${{ steps.refresh.outputs.week }}
+            BASE=${{ needs.prepare.outputs.runtime_base }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: compose
+          path: /tmp/compose
+
+      - name: portainer/compose.yaml aktualisieren
+        env:
+          SHA: ${{ needs.prepare.outputs.sha }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mkdir -p portainer
+          cp /tmp/compose/compose.yaml portainer/compose.yaml
+          echo "$SHA" > UPSTREAM_COMMIT
+          git add portainer/compose.yaml UPSTREAM_COMMIT
+          if git diff --cached --quiet; then
+            echo "Keine Änderung."
+          else
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m "Nod ${SHA:0:12} (${TAG})"
+            git push
+          fi
+          {
+            echo "### Nod-Images gebaut"
+            echo "- Upstream: https://github.com/${UPSTREAM_REPO}/commit/${SHA}"
+            echo "- Tag: \`${TAG}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
