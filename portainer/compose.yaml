@@ -1,7 +1,7 @@
-# Generiert aus n8n-io/nod@390e9c19665bb0e2dbef6653873f0536050fc035 - nicht von Hand bearbeiten. Variablen: siehe README.md
+# Generiert aus n8n-io/nod@d3505d4d08ef9aac06634cc9fe8b01dca14c16a4 - nicht von Hand bearbeiten. Variablen: siehe README.md
 services:
   server:
-    image: ghcr.io/jason-schell/nod-server:390e9c19665b-r1
+    image: ghcr.io/jason-schell/nod-server:d3505d4d08ef-r2
     restart: unless-stopped
     init: true
     environment:
@@ -62,7 +62,7 @@ services:
       timeout: 3s
       retries: 30
   runtime:
-    image: ghcr.io/jason-schell/nod-runtime:390e9c19665b-r1
+    image: ghcr.io/jason-schell/nod-runtime:d3505d4d08ef-r2
     restart: unless-stopped
     init: true
     command: ['node', '/app/docker-proxy.mjs']
@@ -78,7 +78,7 @@ services:
     pids_limit: 64
     mem_limit: 128m
   browser:
-    image: ghcr.io/jason-schell/nod-browser:390e9c19665b-r1
+    image: ghcr.io/jason-schell/nod-browser:d3505d4d08ef-r2
     container_name: nod-browser-${NOD_INSTANCE:?missing}
     hostname: nod-browser
     restart: unless-stopped
@@ -101,7 +101,7 @@ services:
       timeout: 3s
       retries: 30
   workspace:
-    image: ghcr.io/jason-schell/nod-workspace:390e9c19665b-r1
+    image: ghcr.io/jason-schell/nod-workspace:d3505d4d08ef-r2
     container_name: nod-workspace-${NOD_INSTANCE:?missing}
     restart: unless-stopped
     init: true
@@ -119,7 +119,7 @@ services:
         restart: true
     command: ['sleep', 'infinity']
   workspace-network:
-    image: ghcr.io/jason-schell/nod-workspace:390e9c19665b-r1
+    image: ghcr.io/jason-schell/nod-workspace:d3505d4d08ef-r2
     dns: [1.1.1.1, 8.8.8.8]
     user: root
     restart: unless-stopped
