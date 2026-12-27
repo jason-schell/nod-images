@@ -35,11 +35,32 @@ Compose-Datei bereit, die direkt in **Portainer CE** als Git-Stack läuft – oh
 | Instanz | Port | Adresse |
 | --- | --- | --- |
 | jason | 4310 | https://nod.jasonschell.dev |
-| mama | 4311 | folgt |
+| mama | 4311 | https://nod.swetlanaschell.de |
+
+## Unraid-Setup (Violet)
+
+- **Docker Compose Manager** (Plugin) ist installiert, damit `docker compose` für Nods
+  Backup-/Restore-Skripte verfügbar ist. Die Stacks selbst verwaltet weiterhin Portainer.
+- **Backup:** `scripts/unraid-nod-backup.sh` liegt auf dem Server als
+  `/mnt/user/appdata/nod-backup/nod-backup.sh` (`chmod 700`) und läuft täglich um 03:30 über
+  `/boot/config/plugins/dynamix/nod-backup.cron`:
+  ```
+  30 3 * * * /bin/bash /mnt/user/appdata/nod-backup/nod-backup.sh >/dev/null 2>&1
+  ```
+  (nach Änderungen an der Cron-Datei `update_cron` ausführen).
+  - Sichert jede Instanz mit Nods offiziellem `backup.sh` (Datenbank per `pg_dump` + Volumes)
+    nach `/mnt/user/Cache-Backup/nod/<stack>/<datum>/`, behält 7 Stände, Log in `backup.log`.
+  - Die Backups enthalten die Geheimnisse der Instanz (`.env`) – nur für root lesbar.
+  - Wiederherstellen: siehe Kopf von `scripts/unraid-nod-backup.sh`.
+  - Nach Skript-Änderungen hier im Repo die Datei auf dem Server ersetzen.
+- **Appdata Backup** (Plugin): Alle `nod-*`-Container stehen auf *Skip*. Das Plugin würde sie
+  sonst nachts einzeln stoppen (Nod-Server stürzt ab, weil Postgres unter ihm wegfällt) und
+  trotzdem nichts sichern, da die Daten in Docker-Volumes liegen.
+  **Bei jeder neuen Instanz deren Container dort ebenfalls auf *Skip* setzen.**
 
 ## Hinweise
 
-- Daten liegen in Docker-Volumes `nod-<name>_*`, nicht in appdata.
+- Daten liegen in Docker-Volumes `nod-<name>_*`, nicht in appdata (Backup siehe oben).
 - Die Nod-Container **nicht** über Watchtower oder CA Auto Update aktualisieren – Updates
   kommen ausschließlich über Git (neuer Tag in `portainer/compose.yaml`).
 - Arbeitsspeicher-Grenzen pro Instanz über `NOD_SERVER_MEMORY`, `NOD_BROWSER_MEMORY` und
